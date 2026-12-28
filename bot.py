@@ -3,6 +3,7 @@ import logging
 from aiogram import Bot, Dispatcher, types
 from aiogram.contrib.fsm_storage.memory import MemoryStorage
 from aiogram.dispatcher.filters.state import State, StatesGroup
+from aiogram.dispatcher import FSMContext  # <--- ДОБАВЛЕНО ЭТОТ ИМПОРТ
 from dotenv import load_dotenv
 import asyncio
 
