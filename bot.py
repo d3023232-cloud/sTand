@@ -3,7 +3,7 @@ import logging
 from aiogram import Bot, Dispatcher, types
 from aiogram.contrib.fsm_storage.memory import MemoryStorage
 from aiogram.dispatcher.filters.state import State, StatesGroup
-from aiogram.dispatcher import FSMContext  # <--- ДОБАВЛЕНО ЭТОТ ИМПОРТ
+from aiogram.dispatcher import FSMContext  # Исправлен импорт
 from dotenv import load_dotenv
 import asyncio
 
@@ -46,8 +46,8 @@ class AdminStates(StatesGroup):
     rejecting_payment = State()
 
 # --- База данных в памяти (для примера) ---
-users_db = {} # {user_id: {avatar, requisites, stats: {sold, earned}, active_app}}
-applications_db = [] # Список заявок
+users_db = {} 
+applications_db = [] 
 
 # --- Вспомогательные функции ---
 def get_user_menu(user_id):
@@ -88,7 +88,6 @@ async def cmd_start(message: types.Message):
 @dp.message_handler(state=UserStates.waiting_for_avatar, content_types=['photo', 'text'])
 async def process_avatar(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
-    # В реальном боте тут сохранение file_id фото
     users_db[user_id]['avatar'] = "avatar_received" 
     await message.answer("✅ Аватарка получена!\n\nТеперь укажите номер телефона или карты для получения выплат.\nТакже напишите, какой это банк (например: Сбербанк, Тинькофф).")
     await UserStates.waiting_for_requisites.set()
@@ -163,7 +162,6 @@ async def process_gold_amount(message: types.Message, state: FSMContext):
         btn_cancel = types.InlineKeyboardButton("❌ Отказ", callback_data="cancel_sell")
         markup.add(btn_confirm, btn_cancel)
         
-        # Сохраняем временные данные в state
         async with state.proxy() as data:
             data['gold_amount'] = amount
             data['total_rub'] = total_rub
@@ -188,7 +186,7 @@ async def cb_confirm_sell(call: types.CallbackQuery, state: FSMContext):
             'user_id': call.from_user.id,
             'gold': data['gold_amount'],
             'rub': data['total_rub'],
-            'status': 'new', # new, admin_processing, user_check, approved, paid, rejected
+            'status': 'new',
             'admin_price': None,
             'skin_name': None,
             'pattern': None,
@@ -199,7 +197,6 @@ async def cb_confirm_sell(call: types.CallbackQuery, state: FSMContext):
         
     await call.message.answer("✅ Заявка отправлена. Ожидайте уведомления от бота.")
     
-    # Уведомление админу
     user = users_db[call.from_user.id]
     admin_text = (
         f"🆕 Новая заявка!\n"
@@ -282,22 +279,25 @@ async def cb_admin_process_app(call: types.CallbackQuery):
 async def process_admin_price(message: types.Message, state: FSMContext):
     async with state.proxy() as data:
         data['price'] = message.text
+    # ИСПРАВЛЕНО: используем .set() вместо .next()
+    await AdminStates.entering_skin_name.set()
     await message.answer("Введите название скина:")
-    await AdminStates.entering_skin_name.next()
 
 @dp.message_handler(state=AdminStates.entering_skin_name)
 async def process_admin_skin(message: types.Message, state: FSMContext):
     async with state.proxy() as data:
         data['skin'] = message.text
+    # ИСПРАВЛЕНО: используем .set()
+    await AdminStates.entering_pattern.set()
     await message.answer("Введите паттерн:")
-    await AdminStates.entering_pattern.next()
 
 @dp.message_handler(state=AdminStates.entering_pattern)
 async def process_admin_pattern(message: types.Message, state: FSMContext):
     async with state.proxy() as data:
         data['pattern'] = message.text
+    # ИСПРАВЛЕНО: используем .set()
+    await AdminStates.waiting_for_screenshot.set()
     await message.answer("Отправьте скриншот скина сверху:")
-    await AdminStates.waiting_for_screenshot.next()
 
 @dp.message_handler(state=AdminStates.waiting_for_screenshot, content_types=['photo'])
 async def process_admin_screenshot(message: types.Message, state: FSMContext):
@@ -315,7 +315,6 @@ async def process_admin_screenshot(message: types.Message, state: FSMContext):
     app['pattern'] = pattern
     app['screenshot_id'] = photo_id
     
-    # Отправка пользователю
     user_id = app['user_id']
     user_text = (
         f"[СКРИНШОТ СКИНА]\n\n"
@@ -328,7 +327,6 @@ async def process_admin_screenshot(message: types.Message, state: FSMContext):
     await bot.send_photo(user_id, photo_id, caption=user_text)
     await message.answer("✅ Заявка оформлена и отправлена пользователю.")
     
-    # Таймер на 10 минут для кнопки проверки
     asyncio.create_task(send_check_button(user_id, idx))
     
     await state.finish()
@@ -350,7 +348,6 @@ async def cb_check_payment(call: types.CallbackQuery):
     
     await call.message.edit_text("✅ Проверка отправлена администратору. Ожидайте.")
     
-    # Уведомление админу в раздел одобренных (условно)
     admin_markup = types.InlineKeyboardMarkup(row_width=1)
     admin_markup.add(
         types.InlineKeyboardButton("✅ Выдать сумму", callback_data=f"pay_app_{idx}"),
@@ -364,7 +361,6 @@ async def cb_pay_app(call: types.CallbackQuery):
     app = applications_db[idx]
     user_id = app['user_id']
     
-    # Обновление статистики пользователя
     if user_id in users_db:
         users_db[user_id]['stats']['sold'] += app['gold']
         users_db[user_id]['stats']['earned'] += float(app['admin_price'])
@@ -377,7 +373,6 @@ async def cb_pay_app(call: types.CallbackQuery):
 async def cb_reject_app(call: types.CallbackQuery):
     await call.message.answer("Введите причину отказа:")
     await AdminStates.rejecting_payment.set()
-    # Тут нужно сохранить индекс заявки в state админа, но для краткости опустим детальную реализацию перехода
 
 if __name__ == '__main__':
     from aiogram import executor
