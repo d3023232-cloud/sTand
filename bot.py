@@ -55,7 +55,6 @@ def get_user_menu(user_id):
     stats = user.get('stats', {'sold': 0, 'earned': 0})
     reqs = user.get('requisites', '<i>Не указаны</i>')
     
-    # Жирный заголовок, моноширинные цифры, курсив для подсказок
     text = (
         "<b>🏠 ГЛАВНОЕ МЕНЮ</b>\n\n"
         "<b>📊 Ваша статистика:</b>\n"
@@ -204,13 +203,28 @@ async def cb_confirm_sell(call: types.CallbackQuery, state: FSMContext):
             'gold': data['gold_amount'],
             'rub': data['total_rub'],
             'status': 'new',
-            'admin_price': None, 'skin_name': None, 'pattern': None, 'screenshot_id': None
+            'admin_price': None, 'skin_name': None, 'pattern': None, 'screenshot_id': None,
+            'wait_msg_id': None  # ID сообщения с таймером ожидания
         }
         applications_db.append(app_data)
         await state.finish()
         
-    await call.message.answer("<b>✅ Заявка создана!</b>\n<i>Ожидайте оформления администратором...</i>", parse_mode="HTML")
+    # Отправляем пользователю сообщение с таймером ожидания
+    wait_markup = types.InlineKeyboardMarkup(row_width=1)
+    wait_markup.add(types.InlineKeyboardButton("⏳ Проверить мою оплату", callback_data=f"check_payment_{len(applications_db)-1}", disabled=True))
     
+    wait_text = (
+        "<b>✅ Заявка создана!</b>\n\n"
+        "<i>Ожидайте оформления администратором...</i>\n\n"
+        "⏳ <b>Статус:</b> <i>Админ готовит ваш скин</i>\n"
+        "<i>Как только заявка будет оформлена, здесь появится фото и активная кнопка проверки.</i>"
+    )
+    
+    sent_msg = await call.message.answer(wait_text, reply_markup=wait_markup, parse_mode="HTML")
+    # Сохраняем ID сообщения, чтобы потом его обновить
+    applications_db[-1]['wait_msg_id'] = sent_msg.message_id
+    
+    # Уведомление админу
     idx = len(applications_db) - 1
     admin_text = (
         f"<b>🆕 Новая заявка #{idx}</b>\n\n"
@@ -224,14 +238,28 @@ async def cb_confirm_sell(call: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query_handler(lambda c: c.data == 'payout_info')
 async def cb_payout_info(call: types.CallbackQuery):
-    await call.message.answer(
-        "<b>💸 Информация о выплатах</b>\n\n"
-        f"Минимальная сумма вывода: <code>{GLOBAL_SETTINGS['min_payout']}</code> руб.\n"
-        "<i>(Лимит устанавливается администрацией)</i>\n\n"
-        "<u>Выплаты происходят от организации</u>\n"
-        "<i>в виде официальной заработной платы.</i>",
-        parse_mode="HTML"
-    )
+    user_id = call.from_user.id
+    user = users_db.get(user_id, {})
+    earned = user.get('stats', {}).get('earned', 0)
+    
+    if earned < GLOBAL_SETTINGS['min_payout']:
+        await call.message.answer(
+            "<b>😅 У тебя пока нечего выводить!</b>\n\n"
+            f"Твой текущий баланс: <code>{earned}</code> руб.\n"
+            f"Минимум для вывода: <code>{GLOBAL_SETTINGS['min_payout']}</code> руб.\n\n"
+            "<i>Продай голдишку и возвращайся к выводу! 💰</i>",
+            parse_mode="HTML"
+        )
+    else:
+        await call.message.answer(
+            "<b>💸 Доступно к выводу:</b>\n\n"
+            f"Твой баланс: <code>{earned}</code> руб.\n"
+            f"Минимальная сумма: <code>{GLOBAL_SETTINGS['min_payout']}</code> руб.\n\n"
+            "<u>Выплаты происходят от организации</u>\n"
+            "<i>в виде официальной заработной платы.</i>\n\n"
+            "<i>Функция автоматического вывода скоро будет доступна!</i>",
+            parse_mode="HTML"
+        )
 
 # ==========================================
 #           ХЕНДЛЕРЫ АДМИНИСТРАТОРА
@@ -338,6 +366,7 @@ async def process_admin_screenshot(message: types.Message, state: FSMContext):
         'screenshot_id': photo_id
     })
     
+    # Обновляем сообщение пользователя: убираем таймер, добавляем фото и активную кнопку
     user_text = (
         f"<b>📸 Скин выставлен на рынок!</b>\n\n"
         f"<code>{skin}</code> (<code>{pattern}</code>)\n"
@@ -350,7 +379,24 @@ async def process_admin_screenshot(message: types.Message, state: FSMContext):
     check_markup = types.InlineKeyboardMarkup(row_width=1)
     check_markup.add(types.InlineKeyboardButton("✅ Проверить мою оплату", callback_data=f"check_payment_{idx}"))
     
-    await bot.send_photo(app['user_id'], photo_id, caption=user_text, reply_markup=check_markup, parse_mode="HTML")
+    try:
+        # Редактируем старое сообщение с таймером
+        if app.get('wait_msg_id'):
+            await bot.edit_message_caption(
+                chat_id=app['user_id'],
+                message_id=app['wait_msg_id'],
+                caption=user_text,
+                reply_markup=check_markup,
+                parse_mode="HTML"
+            )
+            # Отправляем фото отдельно, так как edit_message_caption не работает без исходного фото
+            await bot.send_photo(app['user_id'], photo_id, caption=user_text, reply_markup=check_markup, parse_mode="HTML")
+        else:
+            await bot.send_photo(app['user_id'], photo_id, caption=user_text, reply_markup=check_markup, parse_mode="HTML")
+    except Exception as e:
+        logging.error(f"Ошибка обновления сообщения пользователя: {e}")
+        await bot.send_photo(app['user_id'], photo_id, caption=user_text, reply_markup=check_markup, parse_mode="HTML")
+        
     await message.answer("<b>✅ Заявка оформлена и отправлена игроку!</b>", parse_mode="HTML")
     await state.finish()
 
@@ -360,7 +406,7 @@ async def cb_check_payment(call: types.CallbackQuery):
     idx = int(call.data.split("_")[-1])
     
     if idx >= len(applications_db) or applications_db[idx]['status'] != 'admin_processing':
-        await call.answer("Заявка не готова к проверке.", show_alert=True)
+        await call.answer("Заявка еще не готова к проверке. Дождитесь оформления админом.", show_alert=True)
         return
 
     app = applications_db[idx]
@@ -368,7 +414,6 @@ async def cb_check_payment(call: types.CallbackQuery):
     
     await call.message.edit_text("<b>✅ Запрос отправлен админу.</b>\n<i>Ожидайте подтверждения выплаты...</i>", parse_mode="HTML")
     
-    # Красивое уведомление админу с акцентом на сумме
     admin_notify_text = (
         f"<b>⚠️ Подтверждение покупки!</b>\n\n"
         f"Игрок: <code>{app['user_id']}</code>\n"
