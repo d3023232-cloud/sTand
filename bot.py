@@ -3,7 +3,7 @@ import logging
 from aiogram import Bot, Dispatcher, types
 from aiogram.contrib.fsm_storage.memory import MemoryStorage
 from aiogram.dispatcher.filters.state import State, StatesGroup
-from aiogram.dispatcher import FSMContext  # Исправлен импорт
+from aiogram.dispatcher import FSMContext  # <-- ВАЖНО: Исправлен импорт
 from dotenv import load_dotenv
 import asyncio
 
@@ -38,7 +38,6 @@ class UserStates(StatesGroup):
 class AdminStates(StatesGroup):
     waiting_for_rate = State()
     waiting_for_min_payout = State()
-    processing_application = State()
     entering_price = State()
     entering_skin_name = State()
     entering_pattern = State()
@@ -197,7 +196,6 @@ async def cb_confirm_sell(call: types.CallbackQuery, state: FSMContext):
         
     await call.message.answer("✅ Заявка отправлена. Ожидайте уведомления от бота.")
     
-    user = users_db[call.from_user.id]
     admin_text = (
         f"🆕 Новая заявка!\n"
         f"User ID: {call.from_user.id}\n"
@@ -205,7 +203,9 @@ async def cb_confirm_sell(call: types.CallbackQuery, state: FSMContext):
         f"Примерная сумма: {app_data['rub']} руб."
     )
     admin_markup = types.InlineKeyboardMarkup(row_width=1)
-    admin_markup.add(types.InlineKeyboardButton("Оформить заявку", callback_data=f"admin_process_{len(applications_db)-1}"))
+    # Формируем callback_data для кнопки админа
+    current_idx = len(applications_db) - 1
+    admin_markup.add(types.InlineKeyboardButton("Оформить заявку", callback_data=f"admin_process_{current_idx}"))
     
     await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_markup)
 
@@ -266,20 +266,37 @@ async def process_new_min_payout(message: types.Message, state: FSMContext):
     except:
         await message.answer("Ошибка ввода.")
 
+# --- ИСПРАВЛЕННАЯ ЛОГИКА КНОПКИ "ОФОРМИТЬ ЗАЯВКУ" ---
+
 @dp.callback_query_handler(lambda c: c.data.startswith("admin_process_"))
 async def cb_admin_process_app(call: types.CallbackQuery):
-    idx = int(call.data.split("_")[-1])
-    async with dp.current_state(chat=call.from_user.id, user=call.from_user.id).proxy() as data:
-        data['app_idx'] = idx
-    
-    await call.message.answer("Введите точную цену с копейками:")
-    await AdminStates.entering_price.set()
+    if call.from_user.id != ADMIN_ID:
+        await call.answer("Нет прав!", show_alert=True)
+        return
+
+    try:
+        idx = int(call.data.split("_")[-1])
+        if idx >= len(applications_db):
+            await call.answer("Заявка не найдена.", show_alert=True)
+            return
+            
+        # Сохраняем индекс заявки в состояние админа
+        async with dp.current_state(chat=call.from_user.id, user=call.from_user.id).proxy() as data:
+            data['app_idx'] = idx
+        
+        await call.message.answer(f"Оформляем заявку #{idx}. Введите точную цену с копейками:")
+        # ПЕРЕХОД В СОСТОЯНИЕ ВВОДА ЦЕНЫ
+        await AdminStates.entering_price.set()
+        
+    except (ValueError, IndexError):
+        await call.answer("Ошибка данных.", show_alert=True)
 
 @dp.message_handler(state=AdminStates.entering_price)
 async def process_admin_price(message: types.Message, state: FSMContext):
     async with state.proxy() as data:
         data['price'] = message.text
-    # ИСПРАВЛЕНО: используем .set() вместо .next()
+    
+    # ПЕРЕХОД К СЛЕДУЮЩЕМУ ШАГУ (используем .set())
     await AdminStates.entering_skin_name.set()
     await message.answer("Введите название скина:")
 
@@ -287,7 +304,8 @@ async def process_admin_price(message: types.Message, state: FSMContext):
 async def process_admin_skin(message: types.Message, state: FSMContext):
     async with state.proxy() as data:
         data['skin'] = message.text
-    # ИСПРАВЛЕНО: используем .set()
+        
+    # ПЕРЕХОД К ПАТТЕРНУ
     await AdminStates.entering_pattern.set()
     await message.answer("Введите паттерн:")
 
@@ -295,7 +313,8 @@ async def process_admin_skin(message: types.Message, state: FSMContext):
 async def process_admin_pattern(message: types.Message, state: FSMContext):
     async with state.proxy() as data:
         data['pattern'] = message.text
-    # ИСПРАВЛЕНО: используем .set()
+        
+    # ПЕРЕХОД К ФОТО
     await AdminStates.waiting_for_screenshot.set()
     await message.answer("Отправьте скриншот скина сверху:")
 
@@ -327,6 +346,7 @@ async def process_admin_screenshot(message: types.Message, state: FSMContext):
     await bot.send_photo(user_id, photo_id, caption=user_text)
     await message.answer("✅ Заявка оформлена и отправлена пользователю.")
     
+    # Запуск таймера на 10 минут
     asyncio.create_task(send_check_button(user_id, idx))
     
     await state.finish()
